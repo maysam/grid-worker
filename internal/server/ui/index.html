@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Grid Worker Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
+    header { background: #1e293b; padding: 1rem 2rem; display: flex; align-items: center; justify-content: space-between; }
+    header h1 { font-size: 1.25rem; font-weight: 700; color: #4cc9f0; }
+    .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 0.5rem; }
+    .online { background: #34d399; }
+    .offline { background: #f87171; }
+    main { max-width: 1100px; margin: 0 auto; padding: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: #1e293b; border-radius: 8px; padding: 1.5rem; }
+    .stat { text-align: center; }
+    .stat .num { font-size: 2rem; font-weight: 700; color: #4cc9f0; }
+    .stat .label { font-size: 0.8rem; color: #64748b; margin-top: 0.25rem; }
+    h2 { font-size: 1rem; font-weight: 600; margin-bottom: 1rem; color: #94a3b8; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.6rem 0.75rem; text-align: left; border-bottom: 1px solid #334155; font-size: 0.875rem; }
+    th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; }
+    code { background: #0f172a; padding: 0.15em 0.4em; border-radius: 3px; font-family: monospace; font-size: 0.85em; }
+    .btn { padding: 0.4rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.85rem; font-weight: 500; }
+    .btn-primary { background: #4cc9f0; color: #16213e; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 10px; font-size: 0.75rem; font-weight: 600; }
+    .badge-online { background: #064e3b; color: #34d399; }
+    .badge-offline { background: #450a0a; color: #f87171; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>⚡ Grid Worker Dashboard</h1>
+    <div>
+      <span class="status-dot" id="status-dot"></span>
+      <span id="status-text">Loading...</span>
+    </div>
+  </header>
+  <main>
+    <div class="grid">
+      <div class="card stat">
+        <div class="num" id="stat-status">—</div>
+        <div class="label">Worker Status</div>
+      </div>
+      <div class="card stat">
+        <div class="num" id="stat-ollama">—</div>
+        <div class="label">Ollama</div>
+      </div>
+      <div class="card stat">
+        <div class="num" id="stat-models">—</div>
+        <div class="label">Local Models</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:1.5rem;">
+      <h2>Local Models</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Family</th>
+          </tr>
+        </thead>
+        <tbody id="models-table">
+          <tr><td colspan="2" style="text-align:center;color:#64748b;">Loading...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Credits</h2>
+      <div id="credits-info" style="color:#64748b;">Loading...</div>
+    </div>
+  </main>
+
+  <script>
+    async function fetchStatus() {
+      try {
+        const r = await fetch('/api/status');
+        const data = await r.json();
+        const dot = document.getElementById('status-dot');
+        dot.className = 'status-dot ' + (data.online ? 'online' : 'offline');
+        document.getElementById('status-text').textContent = data.online ? 'Online' : 'Offline';
+        document.getElementById('stat-status').textContent = data.online ? 'Online' : 'Offline';
+        document.getElementById('stat-ollama').textContent = data.ollama_ok ? '✓' : '✗';
+      } catch(e) {
+        document.getElementById('status-text').textContent = 'Error';
+      }
+    }
+
+    async function fetchModels() {
+      try {
+        const r = await fetch('/api/models');
+        const data = await r.json();
+        const models = data.models || [];
+        document.getElementById('stat-models').textContent = models.length;
+        const tbody = document.getElementById('models-table');
+        tbody.innerHTML = models.length === 0
+          ? '<tr><td colspan="2" style="text-align:center;color:#64748b;">No models loaded</td></tr>'
+          : models.map(m => `<tr><td><code>${m}</code></td><td>${m.split(':')[0]}</td></tr>`).join('');
+      } catch(e) {}
+    }
+
+    async function fetchCredits() {
+      try {
+        const r = await fetch('/api/credits');
+        const data = await r.json();
+        document.getElementById('credits-info').innerHTML =
+          `Balance: <strong>${(data.balance || 0).toFixed(4)} credits</strong> ($${((data.balance || 0) * 0.01).toFixed(2)} USD)`;
+      } catch(e) {
+        document.getElementById('credits-info').textContent = 'Unable to load credits';
+      }
+    }
+
+    fetchStatus();
+    fetchModels();
+    fetchCredits();
+    setInterval(() => { fetchStatus(); }, 5000);
+  </script>
+</body>
+</html>
