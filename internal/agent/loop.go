@@ -7,11 +7,50 @@ import (
 	"time"
 )
 
+const maxRecentJobs = 50
+
+type JobStatus string
+
+const (
+	JobStatusProcessing JobStatus = "processing"
+	JobStatusCompleted  JobStatus = "completed"
+	JobStatusFailed     JobStatus = "failed"
+)
+
+type JobRecord struct {
+	JobID        int        `json:"job_id"`
+	Model        string     `json:"model"`
+	Status       JobStatus  `json:"status"`
+	StartedAt    time.Time  `json:"started_at"`
+	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	InputTokens  int        `json:"input_tokens"`
+	OutputTokens int        `json:"output_tokens"`
+	DurationMs   int        `json:"duration_ms"`
+	Error        string     `json:"error,omitempty"`
+}
+
+type StateSnapshot struct {
+	Online          bool
+	Models          []string
+	Families        []string
+	StartedAt       time.Time
+	ActiveJobs      int
+	JobsDone        int
+	JobsFailed      int
+	TokensGenerated int
+}
+
 type WorkerState struct {
-	mu       sync.RWMutex
-	online   bool
-	models   []string
-	families []string
+	mu              sync.RWMutex
+	online          bool
+	models          []string
+	families        []string
+	startedAt       time.Time
+	activeJobs      int
+	jobsDone        int
+	jobsFailed      int
+	tokensGenerated int
+	recentJobs      []JobRecord
 }
 
 type Loop struct {
@@ -28,7 +67,10 @@ func NewLoop(cfg *Config, ollama *OllamaClient, gateway *GatewayClient, logger *
 		ollama:  ollama,
 		gateway: gateway,
 		logger:  logger,
-		state:   &WorkerState{online: true},
+		state: &WorkerState{
+			online:    true,
+			startedAt: time.Now(),
+		},
 	}
 }
 
@@ -94,8 +136,15 @@ func (l *Loop) processJob(job *JobAssignment) {
 		"model":  job.Model,
 	})
 
+	l.recordJobStarted(job.JobID, job.Model)
+
 	if err := l.gateway.StartJob(job.JobID); err != nil {
-		l.logger.Error("Failed to mark job started", map[string]interface{}{"error": err.Error()})
+		l.logger.Error("Failed to mark job started — aborting job", map[string]interface{}{
+			"job_id": job.JobID,
+			"error":  err.Error(),
+		})
+		l.recordJobFailed(job.JobID, err.Error())
+		return
 	}
 
 	result, err := l.ollama.Generate(job.Model, job.Prompt)
@@ -104,6 +153,7 @@ func (l *Loop) processJob(job *JobAssignment) {
 			"job_id": job.JobID,
 			"error":  err.Error(),
 		})
+		l.recordJobFailed(job.JobID, err.Error())
 		l.gateway.FailJob(job.JobID, err.Error())
 		return
 	}
@@ -113,8 +163,11 @@ func (l *Loop) processJob(job *JobAssignment) {
 			"job_id": job.JobID,
 			"error":  err.Error(),
 		})
+		l.recordJobFailed(job.JobID, err.Error())
 		return
 	}
+
+	l.recordJobCompleted(job.JobID, result)
 
 	l.logger.Info("Job completed", map[string]interface{}{
 		"job_id":        job.JobID,
@@ -204,4 +257,86 @@ func (s *WorkerState) IsOnline() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.online
+}
+
+func (l *Loop) Snapshot() StateSnapshot {
+	l.state.mu.RLock()
+	defer l.state.mu.RUnlock()
+	modelsCopy := make([]string, len(l.state.models))
+	copy(modelsCopy, l.state.models)
+	return StateSnapshot{
+		Online:          l.state.online,
+		Models:          modelsCopy,
+		Families:        l.state.families,
+		StartedAt:       l.state.startedAt,
+		ActiveJobs:      l.state.activeJobs,
+		JobsDone:        l.state.jobsDone,
+		JobsFailed:      l.state.jobsFailed,
+		TokensGenerated: l.state.tokensGenerated,
+	}
+}
+
+func (l *Loop) RecentJobs() []JobRecord {
+	l.state.mu.RLock()
+	defer l.state.mu.RUnlock()
+	result := make([]JobRecord, len(l.state.recentJobs))
+	copy(result, l.state.recentJobs)
+	return result
+}
+
+func (l *Loop) recordJobStarted(jobID int, model string) {
+	record := JobRecord{
+		JobID:     jobID,
+		Model:     model,
+		Status:    JobStatusProcessing,
+		StartedAt: time.Now(),
+	}
+	l.state.mu.Lock()
+	l.state.activeJobs++
+	l.state.recentJobs = append([]JobRecord{record}, l.state.recentJobs...)
+	if len(l.state.recentJobs) > maxRecentJobs {
+		l.state.recentJobs = l.state.recentJobs[:maxRecentJobs]
+	}
+	l.state.mu.Unlock()
+}
+
+func (l *Loop) recordJobCompleted(jobID int, result *GenerateResult) {
+	now := time.Now()
+	l.state.mu.Lock()
+	l.state.activeJobs--
+	if l.state.activeJobs < 0 {
+		l.state.activeJobs = 0
+	}
+	l.state.jobsDone++
+	l.state.tokensGenerated += result.OutputTokens
+	for i := range l.state.recentJobs {
+		if l.state.recentJobs[i].JobID == jobID && l.state.recentJobs[i].Status == JobStatusProcessing {
+			l.state.recentJobs[i].Status = JobStatusCompleted
+			l.state.recentJobs[i].CompletedAt = &now
+			l.state.recentJobs[i].InputTokens = result.InputTokens
+			l.state.recentJobs[i].OutputTokens = result.OutputTokens
+			l.state.recentJobs[i].DurationMs = result.DurationMs
+			break
+		}
+	}
+	l.state.mu.Unlock()
+}
+
+func (l *Loop) recordJobFailed(jobID int, errMsg string) {
+	now := time.Now()
+	l.state.mu.Lock()
+	l.state.activeJobs--
+	if l.state.activeJobs < 0 {
+		l.state.activeJobs = 0
+	}
+	l.state.jobsFailed++
+	for i := range l.state.recentJobs {
+		if l.state.recentJobs[i].JobID == jobID && l.state.recentJobs[i].Status == JobStatusProcessing {
+			l.state.recentJobs[i].Status = JobStatusFailed
+			l.state.recentJobs[i].CompletedAt = &now
+			l.state.recentJobs[i].Error = errMsg
+			break
+		}
+	}
+	l.state.mu.Unlock()
 }

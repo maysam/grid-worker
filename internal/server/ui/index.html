@@ -3,121 +3,516 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Grid Worker Dashboard</title>
+  <title>Grid Worker</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
-    header { background: #1e293b; padding: 1rem 2rem; display: flex; align-items: center; justify-content: space-between; }
-    header h1 { font-size: 1.25rem; font-weight: 700; color: #4cc9f0; }
-    .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 0.5rem; }
-    .online { background: #34d399; }
-    .offline { background: #f87171; }
-    main { max-width: 1100px; margin: 0 auto; padding: 2rem; }
-    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem; margin-bottom: 2rem; }
-    .card { background: #1e293b; border-radius: 8px; padding: 1.5rem; }
-    .stat { text-align: center; }
-    .stat .num { font-size: 2rem; font-weight: 700; color: #4cc9f0; }
-    .stat .label { font-size: 0.8rem; color: #64748b; margin-top: 0.25rem; }
-    h2 { font-size: 1rem; font-weight: 600; margin-bottom: 1rem; color: #94a3b8; }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:       #0f172a;
+      --surface:  #1e293b;
+      --surface2: #273348;
+      --border:   #334155;
+      --muted:    #64748b;
+      --text:     #e2e8f0;
+      --cyan:     #4cc9f0;
+      --green:    #34d399;
+      --red:      #f87171;
+      --yellow:   #fbbf24;
+      --purple:   #a78bfa;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      font-size: 14px;
+    }
+
+    /* ── Header ── */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.875rem 1.5rem;
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+    }
+    header h1 { font-size: 1rem; font-weight: 700; color: var(--cyan); letter-spacing: -0.01em; }
+    .header-right { margin-left: auto; display: flex; align-items: center; gap: 0.75rem; }
+    .version-badge {
+      font-size: 0.7rem; color: var(--muted);
+      background: var(--bg); border: 1px solid var(--border);
+      padding: 0.2rem 0.5rem; border-radius: 999px;
+    }
+
+    /* ── Status pill ── */
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 0.4rem;
+      padding: 0.25rem 0.75rem; border-radius: 999px;
+      font-size: 0.75rem; font-weight: 600;
+    }
+    .status-pill .dot { width: 7px; height: 7px; border-radius: 50%; }
+    .pill-online  { background: #052e1a; color: var(--green); }
+    .pill-online .dot  { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .pill-offline { background: #2d0c0c; color: var(--red); }
+    .pill-offline .dot { background: var(--red); }
+    .pill-loading { background: var(--surface2); color: var(--muted); }
+    .pill-loading .dot { background: var(--muted); }
+
+    /* ── Toggle button ── */
+    .btn-toggle {
+      padding: 0.3rem 0.9rem; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--surface2); color: var(--text); font-size: 0.8rem;
+      cursor: pointer; font-weight: 500; transition: background 0.15s;
+    }
+    .btn-toggle:hover { background: var(--border); }
+
+    /* ── Main layout ── */
+    main { max-width: 1200px; margin: 0 auto; padding: 1.5rem; }
+
+    /* ── Stats grid ── */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+    }
+    .stat-card .stat-label {
+      font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); margin-bottom: 0.4rem;
+    }
+    .stat-card .stat-value {
+      font-size: 1.6rem; font-weight: 700; line-height: 1;
+      color: var(--cyan);
+    }
+    .stat-card .stat-value.ok    { color: var(--green); }
+    .stat-card .stat-value.err   { color: var(--red); }
+    .stat-card .stat-value.warn  { color: var(--yellow); }
+    .stat-card .stat-value.dim   { color: var(--muted); }
+    .stat-card .stat-sub {
+      font-size: 0.7rem; color: var(--muted); margin-top: 0.3rem;
+    }
+
+    /* ── Two-col layout ── */
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1.5rem; }
+    @media (max-width: 768px) { .two-col { grid-template-columns: 1fr; } }
+
+    /* ── Panel ── */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .panel-header {
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .panel-title {
+      font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); font-weight: 600;
+    }
+    .panel-count {
+      font-size: 0.7rem; color: var(--muted);
+      background: var(--surface2); padding: 0.1rem 0.45rem;
+      border-radius: 999px;
+    }
+    .panel-body { padding: 0; }
+
+    /* ── Table ── */
     table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 0.6rem 0.75rem; text-align: left; border-bottom: 1px solid #334155; font-size: 0.875rem; }
-    th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; }
-    code { background: #0f172a; padding: 0.15em 0.4em; border-radius: 3px; font-family: monospace; font-size: 0.85em; }
-    .btn { padding: 0.4rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.85rem; font-weight: 500; }
-    .btn-primary { background: #4cc9f0; color: #16213e; }
-    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 10px; font-size: 0.75rem; font-weight: 600; }
-    .badge-online { background: #064e3b; color: #34d399; }
-    .badge-offline { background: #450a0a; color: #f87171; }
+    th, td { padding: 0.5rem 1rem; text-align: left; border-bottom: 1px solid var(--border); }
+    tr:last-child td { border-bottom: none; }
+    th { font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    td { font-size: 0.8rem; }
+    .empty-row td { text-align: center; color: var(--muted); padding: 2rem 1rem; }
+
+    /* ── Job status badges ── */
+    .badge {
+      display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px;
+      font-size: 0.65rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .badge-processing { background: #1a2744; color: var(--cyan); }
+    .badge-completed  { background: #052e1a; color: var(--green); }
+    .badge-failed     { background: #2d0c0c; color: var(--red); }
+
+    /* ── Model chip ── */
+    .model-chip {
+      font-family: monospace; font-size: 0.75rem;
+      background: var(--bg); color: var(--cyan);
+      padding: 0.15rem 0.45rem; border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    /* ── Uptime ── */
+    #uptime { font-variant-numeric: tabular-nums; }
+
+    /* ── Credits panel ── */
+    .credits-body { padding: 1rem; }
+    .credits-balance { font-size: 1.4rem; font-weight: 700; color: var(--cyan); }
+    .credits-usd     { font-size: 0.8rem; color: var(--muted); margin-top: 0.15rem; }
+    .btn-payout {
+      margin-top: 0.75rem; padding: 0.4rem 0.9rem;
+      background: var(--cyan); color: #0f172a;
+      border: none; border-radius: 6px; cursor: pointer;
+      font-size: 0.8rem; font-weight: 600;
+    }
+    .btn-payout:hover { opacity: 0.85; }
+    .btn-payout:disabled { opacity: 0.4; cursor: default; }
+
+    /* ── Pulse animation for active jobs ── */
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+    .pulsing { animation: pulse 1.5s infinite; }
+
+    /* ── Error text ── */
+    .err-text { color: var(--red); font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
   </style>
 </head>
 <body>
-  <header>
-    <h1>⚡ Grid Worker Dashboard</h1>
-    <div>
-      <span class="status-dot" id="status-dot"></span>
-      <span id="status-text">Loading...</span>
-    </div>
-  </header>
-  <main>
-    <div class="grid">
-      <div class="card stat">
-        <div class="num" id="stat-status">—</div>
-        <div class="label">Worker Status</div>
-      </div>
-      <div class="card stat">
-        <div class="num" id="stat-ollama">—</div>
-        <div class="label">Ollama</div>
-      </div>
-      <div class="card stat">
-        <div class="num" id="stat-models">—</div>
-        <div class="label">Local Models</div>
-      </div>
-    </div>
 
-    <div class="card" style="margin-bottom:1.5rem;">
-      <h2>Local Models</h2>
+<header>
+  <h1>⚡ Grid Worker</h1>
+  <div id="status-pill" class="status-pill pill-loading">
+    <span class="dot"></span>
+    <span id="status-label">Loading…</span>
+  </div>
+  <span class="header-right">
+    <span id="uptime-wrap" style="font-size:0.75rem;color:var(--muted);">up <span id="uptime">—</span></span>
+    <span id="version-badge" class="version-badge"></span>
+    <button class="btn-toggle" id="toggle-btn" onclick="toggleOnline()">Go Offline</button>
+  </span>
+</header>
+
+<main>
+  <!-- Stats row -->
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">Status</div>
+      <div class="stat-value dim" id="s-status">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Ollama</div>
+      <div class="stat-value dim" id="s-ollama">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Active Jobs</div>
+      <div class="stat-value" id="s-active">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Models</div>
+      <div class="stat-value" id="s-models">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Jobs Done</div>
+      <div class="stat-value ok" id="s-done">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Jobs Failed</div>
+      <div class="stat-value err" id="s-failed">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Tokens Out</div>
+      <div class="stat-value" id="s-tokens">—</div>
+      <div class="stat-sub" id="s-tokens-sub"></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Credits</div>
+      <div class="stat-value" id="s-credits">—</div>
+    </div>
+  </div>
+
+  <!-- Activity feed (full width) -->
+  <div class="panel" style="margin-bottom:1.5rem;">
+    <div class="panel-header">
+      <span class="panel-title">Recent Activity</span>
+      <span class="panel-count" id="activity-count">0 jobs</span>
+    </div>
+    <div class="panel-body">
       <table>
         <thead>
           <tr>
+            <th>Job ID</th>
             <th>Model</th>
-            <th>Family</th>
+            <th>Status</th>
+            <th>Started</th>
+            <th>Duration</th>
+            <th>Tokens In / Out</th>
+            <th>Error</th>
           </tr>
         </thead>
-        <tbody id="models-table">
-          <tr><td colspan="2" style="text-align:center;color:#64748b;">Loading...</td></tr>
+        <tbody id="activity-body">
+          <tr class="empty-row"><td colspan="7">No activity yet</td></tr>
         </tbody>
       </table>
     </div>
+  </div>
 
-    <div class="card">
-      <h2>Credits</h2>
-      <div id="credits-info" style="color:#64748b;">Loading...</div>
+  <!-- Models + Credits row -->
+  <div class="two-col">
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Local Models</span>
+        <span class="panel-count" id="models-count">0</span>
+      </div>
+      <div class="panel-body">
+        <table>
+          <thead><tr><th>Name</th><th>Family</th></tr></thead>
+          <tbody id="models-body">
+            <tr class="empty-row"><td colspan="2">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
-  </main>
 
-  <script>
-    async function fetchStatus() {
-      try {
-        const r = await fetch('/api/status');
-        const data = await r.json();
-        const dot = document.getElementById('status-dot');
-        dot.className = 'status-dot ' + (data.online ? 'online' : 'offline');
-        document.getElementById('status-text').textContent = data.online ? 'Online' : 'Offline';
-        document.getElementById('stat-status').textContent = data.online ? 'Online' : 'Offline';
-        document.getElementById('stat-ollama').textContent = data.ollama_ok ? '✓' : '✗';
-      } catch(e) {
-        document.getElementById('status-text').textContent = 'Error';
-      }
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Credits</span>
+      </div>
+      <div class="credits-body">
+        <div class="credits-balance" id="credits-balance">—</div>
+        <div class="credits-usd" id="credits-usd"></div>
+        <button class="btn-payout" id="payout-btn" onclick="requestPayout()">Request Payout</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+  // ── State ──────────────────────────────────────────────────────────────────
+  let startedAt = null;
+  let isOnline   = null;
+  let uptimeTimer = null;
+
+  // ── Polling ────────────────────────────────────────────────────────────────
+  async function fetchStatus() {
+    try {
+      const data = await api('/api/status');
+      applyStatus(data);
+    } catch(e) {
+      setStatusPill('error');
+    }
+  }
+
+  async function fetchActivity() {
+    try {
+      const data = await api('/api/activity');
+      applyActivity(data.jobs || []);
+    } catch(e) {}
+  }
+
+  async function fetchModels() {
+    try {
+      const data = await api('/api/models');
+      applyModels(data.models || []);
+    } catch(e) {}
+  }
+
+  async function fetchCredits() {
+    try {
+      const data = await api('/api/credits');
+      applyCredits(data);
+    } catch(e) {
+      set('credits-balance', '—');
+      set('s-credits', '—');
+    }
+  }
+
+  function api(path) {
+    return fetch(path).then(r => {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    });
+  }
+
+  // ── Apply status ───────────────────────────────────────────────────────────
+  function applyStatus(d) {
+    isOnline = d.online;
+    startedAt = new Date(d.started_at);
+
+    setStatusPill(d.online ? 'online' : 'offline');
+
+    const btn = document.getElementById('toggle-btn');
+    btn.textContent = d.online ? 'Go Offline' : 'Go Online';
+
+    set('version-badge', 'v' + d.version);
+    document.getElementById('version-badge').style.display = d.version ? '' : 'none';
+
+    // stats
+    const sStatus = document.getElementById('s-status');
+    sStatus.textContent = d.online ? 'Online' : 'Offline';
+    sStatus.className = 'stat-value ' + (d.online ? 'ok' : 'err');
+
+    const sOllama = document.getElementById('s-ollama');
+    sOllama.textContent = d.ollama_ok ? 'OK' : 'Error';
+    sOllama.className = 'stat-value ' + (d.ollama_ok ? 'ok' : 'err');
+
+    const sActive = document.getElementById('s-active');
+    sActive.textContent = d.active_jobs;
+    sActive.className = 'stat-value ' + (d.active_jobs > 0 ? 'pulsing' : '');
+
+    set('s-models', d.model_count);
+    set('s-done', d.jobs_done);
+    set('s-failed', d.jobs_failed);
+
+    const tokens = d.tokens_generated;
+    set('s-tokens', fmtTokens(tokens));
+    set('s-tokens-sub', tokens >= 1000 ? tokens.toLocaleString() + ' tokens' : '');
+
+    startUptimeTick(d.uptime_seconds);
+  }
+
+  // ── Status pill ────────────────────────────────────────────────────────────
+  function setStatusPill(state) {
+    const pill  = document.getElementById('status-pill');
+    const label = document.getElementById('status-label');
+    pill.className = 'status-pill pill-' + (state === 'online' ? 'online' : state === 'offline' ? 'offline' : 'loading');
+    label.textContent = state === 'online' ? 'Online' : state === 'offline' ? 'Offline' : state === 'error' ? 'Error' : 'Loading…';
+  }
+
+  // ── Uptime ─────────────────────────────────────────────────────────────────
+  function startUptimeTick(initialSeconds) {
+    if (uptimeTimer) { clearInterval(uptimeTimer); }
+    let seconds = initialSeconds;
+    document.getElementById('uptime').textContent = fmtUptime(seconds);
+    uptimeTimer = setInterval(() => {
+      seconds++;
+      document.getElementById('uptime').textContent = fmtUptime(seconds);
+    }, 1000);
+  }
+
+  function fmtUptime(s) {
+    if (s < 60)   return s + 's';
+    if (s < 3600) return Math.floor(s/60) + 'm ' + (s%60) + 's';
+    const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
+    return h + 'h ' + m + 'm ' + sec + 's';
+  }
+
+  // ── Activity feed ──────────────────────────────────────────────────────────
+  function applyActivity(jobs) {
+    const count = document.getElementById('activity-count');
+    count.textContent = jobs.length + (jobs.length === 1 ? ' job' : ' jobs');
+
+    const tbody = document.getElementById('activity-body');
+    if (jobs.length === 0) {
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="7">No activity yet — waiting for jobs…</td></tr>';
+      return;
     }
 
-    async function fetchModels() {
-      try {
-        const r = await fetch('/api/models');
-        const data = await r.json();
-        const models = data.models || [];
-        document.getElementById('stat-models').textContent = models.length;
-        const tbody = document.getElementById('models-table');
-        tbody.innerHTML = models.length === 0
-          ? '<tr><td colspan="2" style="text-align:center;color:#64748b;">No models loaded</td></tr>'
-          : models.map(m => `<tr><td><code>${m}</code></td><td>${m.split(':')[0]}</td></tr>`).join('');
-      } catch(e) {}
-    }
+    tbody.innerHTML = jobs.map(j => {
+      const badge = `<span class="badge badge-${j.status}">${j.status}</span>`;
+      const model = `<span class="model-chip">${esc(j.model)}</span>`;
+      const started = relTime(j.started_at);
+      const dur = j.duration_ms ? fmtDuration(j.duration_ms) : (j.status === 'processing' ? '<span class="pulsing" style="color:var(--cyan)">running…</span>' : '—');
+      const tokens = (j.input_tokens || j.output_tokens)
+        ? `${j.input_tokens.toLocaleString()} / ${j.output_tokens.toLocaleString()}`
+        : '—';
+      const errCell = j.error ? `<span class="err-text" title="${esc(j.error)}">${esc(j.error)}</span>` : '—';
+      return `<tr>
+        <td style="color:var(--muted);font-variant-numeric:tabular-nums;">#${j.job_id}</td>
+        <td>${model}</td>
+        <td>${badge}</td>
+        <td style="color:var(--muted)">${started}</td>
+        <td style="font-variant-numeric:tabular-nums">${dur}</td>
+        <td style="font-variant-numeric:tabular-nums;color:var(--muted)">${tokens}</td>
+        <td>${errCell}</td>
+      </tr>`;
+    }).join('');
+  }
 
-    async function fetchCredits() {
-      try {
-        const r = await fetch('/api/credits');
-        const data = await r.json();
-        document.getElementById('credits-info').innerHTML =
-          `Balance: <strong>${(data.balance || 0).toFixed(4)} credits</strong> ($${((data.balance || 0) * 0.01).toFixed(2)} USD)`;
-      } catch(e) {
-        document.getElementById('credits-info').textContent = 'Unable to load credits';
-      }
+  // ── Models ─────────────────────────────────────────────────────────────────
+  function applyModels(models) {
+    document.getElementById('models-count').textContent = models.length;
+    const tbody = document.getElementById('models-body');
+    if (models.length === 0) {
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="2">No models found in Ollama</td></tr>';
+      return;
     }
+    tbody.innerHTML = models.map(m => {
+      const family = m.split(':')[0];
+      return `<tr><td><span class="model-chip">${esc(m)}</span></td><td style="color:var(--muted)">${esc(family)}</td></tr>`;
+    }).join('');
+  }
 
-    fetchStatus();
-    fetchModels();
-    fetchCredits();
-    setInterval(() => { fetchStatus(); }, 5000);
-  </script>
+  // ── Credits ────────────────────────────────────────────────────────────────
+  function applyCredits(data) {
+    const balance = parseFloat(data.balance) || 0;
+    document.getElementById('credits-balance').textContent = balance.toFixed(4) + ' credits';
+    document.getElementById('credits-usd').textContent = '$' + (balance * 0.01).toFixed(2) + ' USD';
+    document.getElementById('s-credits').textContent = balance.toFixed(2);
+  }
+
+  // ── Toggle ─────────────────────────────────────────────────────────────────
+  async function toggleOnline() {
+    try {
+      const data = await fetch('/api/toggle', {method:'POST'}).then(r => r.json());
+      isOnline = data.online;
+      setStatusPill(isOnline ? 'online' : 'offline');
+      document.getElementById('toggle-btn').textContent = isOnline ? 'Go Offline' : 'Go Online';
+      fetchStatus();
+    } catch(e) {}
+  }
+
+  // ── Payout ─────────────────────────────────────────────────────────────────
+  async function requestPayout() {
+    const btn = document.getElementById('payout-btn');
+    btn.disabled = true;
+    btn.textContent = 'Requesting…';
+    try {
+      await fetch('/api/credits/payout', {method:'POST'});
+      btn.textContent = 'Requested!';
+      setTimeout(() => { btn.disabled = false; btn.textContent = 'Request Payout'; }, 3000);
+    } catch(e) {
+      btn.textContent = 'Failed';
+      setTimeout(() => { btn.disabled = false; btn.textContent = 'Request Payout'; }, 2000);
+    }
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────────────
+  function set(id, val) { document.getElementById(id).textContent = val; }
+
+  function esc(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  function relTime(isoStr) {
+    const ms = Date.now() - new Date(isoStr).getTime();
+    const s = Math.floor(ms / 1000);
+    if (s < 5)   return 'just now';
+    if (s < 60)  return s + 's ago';
+    if (s < 3600) return Math.floor(s/60) + 'm ago';
+    return Math.floor(s/3600) + 'h ago';
+  }
+
+  function fmtDuration(ms) {
+    if (ms < 1000)  return ms + 'ms';
+    if (ms < 60000) return (ms/1000).toFixed(1) + 's';
+    return Math.floor(ms/60000) + 'm ' + Math.floor((ms%60000)/1000) + 's';
+  }
+
+  function fmtTokens(n) {
+    if (n >= 1_000_000) return (n/1_000_000).toFixed(1) + 'M';
+    if (n >= 1_000)     return (n/1_000).toFixed(1) + 'K';
+    return String(n);
+  }
+
+  // ── Boot ──────────────────────────────────────────────────────────────────
+  fetchStatus();
+  fetchActivity();
+  fetchModels();
+  fetchCredits();
+
+  setInterval(fetchStatus,   3000);
+  setInterval(fetchActivity, 3000);
+  setInterval(fetchModels,   15000);
+  setInterval(fetchCredits,  30000);
+</script>
 </body>
 </html>

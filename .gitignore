@@ -48,3 +48,4 @@ GOMODCACHE/
 
 # Coverage profiles
 coverage.out
+grid-worker

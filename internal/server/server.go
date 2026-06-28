@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"io/fs"
+	"net"
 	"net/http"
 
 	"github.com/vibeearning/grid-worker/internal/agent"
@@ -13,17 +14,18 @@ type HTTPServer struct {
 	logger *agent.Logger
 }
 
-func NewHTTPServer(addr string, loop *agent.Loop, ollama *agent.OllamaClient, gateway *agent.GatewayClient, logger *agent.Logger, version string) *HTTPServer {
+func NewHTTPServer(loop *agent.Loop, ollama *agent.OllamaClient, gateway *agent.GatewayClient, logger *agent.Logger, version string) *HTTPServer {
 	handler := New(loop, ollama, gateway, logger, version)
 	return &HTTPServer{
-		srv:    &http.Server{Addr: addr, Handler: handler.Routes()},
+		srv:    &http.Server{Handler: handler.Routes()},
 		logger: logger,
 	}
 }
 
-func (h *HTTPServer) Start() error {
-	h.logger.Info("Local dashboard starting", map[string]interface{}{"addr": h.srv.Addr})
-	return h.srv.ListenAndServe()
+// Serve binds to the provided listener. Use this instead of Start so the
+// caller controls which port was actually bound.
+func (h *HTTPServer) Serve(ln net.Listener) error {
+	return h.srv.Serve(ln)
 }
 
 func (h *HTTPServer) Shutdown(ctx context.Context) error {

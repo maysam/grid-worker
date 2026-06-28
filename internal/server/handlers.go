@@ -3,16 +3,26 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/vibeearning/grid-worker/internal/agent"
 )
 
 type StatusResponse struct {
-	Online    bool   `json:"online"`
-	OllamaOK  bool   `json:"ollama_ok"`
-	GatewayOK bool   `json:"gateway_ok"`
-	Models    int    `json:"model_count"`
-	Version   string `json:"version"`
+	Online          bool      `json:"online"`
+	OllamaOK        bool      `json:"ollama_ok"`
+	Version         string    `json:"version"`
+	StartedAt       time.Time `json:"started_at"`
+	UptimeSeconds   int64     `json:"uptime_seconds"`
+	ModelCount      int       `json:"model_count"`
+	ActiveJobs      int       `json:"active_jobs"`
+	JobsDone        int       `json:"jobs_done"`
+	JobsFailed      int       `json:"jobs_failed"`
+	TokensGenerated int       `json:"tokens_generated"`
+}
+
+type ActivityResponse struct {
+	Jobs []agent.JobRecord `json:"jobs"`
 }
 
 type Server struct {
@@ -34,18 +44,28 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/models", s.handleModels)
 	mux.HandleFunc("/api/credits", s.handleCredits)
 	mux.HandleFunc("/api/credits/payout", s.handlePayout)
+	mux.HandleFunc("/api/activity", s.handleActivity)
+	mux.HandleFunc("/api/toggle", s.handleToggle)
 	mux.Handle("/", http.FileServer(http.FS(uiFS())))
 
 	return corsMiddleware(mux)
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	snap := s.loop.Snapshot()
 	ollamaOK := s.ollama.IsHealthy()
 
 	resp := StatusResponse{
-		Online:   s.loop.IsOnline(),
-		OllamaOK: ollamaOK,
-		Version:  s.version,
+		Online:          snap.Online,
+		OllamaOK:        ollamaOK,
+		Version:         s.version,
+		StartedAt:       snap.StartedAt,
+		UptimeSeconds:   int64(time.Since(snap.StartedAt).Seconds()),
+		ModelCount:      len(snap.Models),
+		ActiveJobs:      snap.ActiveJobs,
+		JobsDone:        snap.JobsDone,
+		JobsFailed:      snap.JobsFailed,
+		TokensGenerated: snap.TokensGenerated,
 	}
 
 	writeJSON(w, resp)
@@ -78,6 +98,20 @@ func (s *Server) handlePayout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"status": "payout_requested"})
+}
+
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, ActivityResponse{Jobs: s.loop.RecentJobs()})
+}
+
+func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	nowOnline := !s.loop.IsOnline()
+	s.loop.SetOnline(nowOnline)
+	writeJSON(w, map[string]bool{"online": nowOnline})
 }
 
 func writeJSON(w http.ResponseWriter, v interface{}) {

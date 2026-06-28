@@ -17,6 +17,7 @@ type Config struct {
 	MaxConcurrent   int      `yaml:"max_concurrent"`
 	ServesFamily    bool     `yaml:"serves_family"`
 	RefreshInterval int      `yaml:"refresh_interval"`
+	DashboardPort   int      `yaml:"dashboard_port"`
 }
 
 func LoadConfig() (*Config, error) {
@@ -26,6 +27,7 @@ func LoadConfig() (*Config, error) {
 		MaxConcurrent:   4,
 		ServesFamily:    true,
 		RefreshInterval: 300,
+		DashboardPort:   3000,
 	}
 
 	cfgPath := configFilePath()
@@ -38,6 +40,7 @@ func LoadConfig() (*Config, error) {
 	apiKey := flag.String("api-key", "", "Platform API key")
 	ollamaURL := flag.String("ollama", "", "Ollama URL (default: http://localhost:11434)")
 	gatewayURL := flag.String("gateway", "", "Gateway URL")
+	dashboardPort := flag.Int("port", 0, "Dashboard port (default: 3000, auto-increments if taken)")
 	flag.Parse()
 
 	if *apiKey != "" {
@@ -48,6 +51,9 @@ func LoadConfig() (*Config, error) {
 	}
 	if *gatewayURL != "" {
 		cfg.GatewayURL = *gatewayURL
+	}
+	if *dashboardPort != 0 {
+		cfg.DashboardPort = *dashboardPort
 	}
 
 	return cfg, nil

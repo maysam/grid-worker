@@ -3,17 +3,20 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 )
 
 type GatewayClient struct {
-	baseURL     string
-	workerToken string
-	httpClient  *http.Client
-	logger      *Logger
+	baseURL        string
+	workerToken    string
+	httpClient     *http.Client
+	longPollClient *http.Client
+	logger         *Logger
 }
 
 type WorkerModel struct {
@@ -63,6 +66,12 @@ func NewGatewayClient(baseURL string, logger *Logger) *GatewayClient {
 		httpClient: &http.Client{
 			Timeout: 35 * time.Second,
 		},
+		// The gateway long-polls for ~30s before returning 204. The client
+		// timeout must comfortably exceed that to allow for TLS handshake,
+		// network latency, and any reverse proxy in front of the gateway.
+		longPollClient: &http.Client{
+			Timeout: 60 * time.Second,
+		},
 	}
 }
 
@@ -104,20 +113,25 @@ func (c *GatewayClient) UpdateModels(models []WorkerModel) error {
 	if err != nil {
 		return fmt.Errorf("update models: %w", err)
 	}
-	resp.Body.Close()
-	return nil
+	return checkStatus(resp, "update models")
 }
 
 func (c *GatewayClient) FetchNextJob(caps CapabilitiesPayload) (*JobAssignment, error) {
-	httpClient := &http.Client{Timeout: 35 * time.Second}
 	data, _ := json.Marshal(caps)
 
 	httpReq, _ := http.NewRequest("GET", c.baseURL+"/api/v1/worker/jobs/next", bytes.NewReader(data))
 	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(httpReq)
+	resp, err := c.longPollClient.Do(httpReq)
 	if err != nil {
+		// A timeout simply means the long-poll window elapsed with no job
+		// assigned. Treat it like a 204 (no job) so the loop re-polls
+		// quietly instead of logging an error and backing off.
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("fetch next job: %w", err)
 	}
 	defer resp.Body.Close()
@@ -148,8 +162,7 @@ func (c *GatewayClient) StartJob(jobID int) error {
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
-	return nil
+	return checkStatus(resp, "start job")
 }
 
 func (c *GatewayClient) SubmitResult(jobID int, result *GenerateResult, modelUsed string) error {
@@ -171,8 +184,7 @@ func (c *GatewayClient) SubmitResult(jobID int, result *GenerateResult, modelUse
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
-	return nil
+	return checkStatus(resp, "submit result")
 }
 
 func (c *GatewayClient) FailJob(jobID int, errMsg string) error {
@@ -188,8 +200,7 @@ func (c *GatewayClient) FailJob(jobID int, errMsg string) error {
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
-	return nil
+	return checkStatus(resp, "fail job")
 }
 
 func (c *GatewayClient) GetCredits() (map[string]interface{}, error) {
@@ -213,4 +224,16 @@ func (c *GatewayClient) SetToken(token string) {
 
 func (c *GatewayClient) Token() string {
 	return c.workerToken
+}
+
+// checkStatus reads the response body, closes it, and returns an error if the
+// status code is not in the 2xx range. This prevents callers from silently
+// ignoring 4xx/5xx responses.
+func checkStatus(resp *http.Response, op string) error {
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(resp.Body)
+	return fmt.Errorf("%s: unexpected status %d: %s", op, resp.StatusCode, bytes.TrimSpace(body))
 }
