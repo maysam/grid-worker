@@ -59,6 +59,7 @@ type Loop struct {
 	gateway *GatewayClient
 	logger  *Logger
 	state   *WorkerState
+	wg      sync.WaitGroup
 }
 
 func NewLoop(cfg *Config, ollama *OllamaClient, gateway *GatewayClient, logger *Logger) *Loop {
@@ -111,45 +112,60 @@ func (l *Loop) pollLoop(ctx context.Context, sem chan struct{}) {
 		}
 		l.state.mu.RUnlock()
 
-		job, err := l.gateway.FetchNextJob(caps)
+		job, err := l.gateway.FetchNextJob(ctx, caps)
 		if err != nil {
+			if ctx.Err() != nil {
+				return // shutdown
+			}
 			l.logger.Error("Fetch job error", map[string]interface{}{"error": err.Error()})
 			time.Sleep(5 * time.Second)
 			continue
 		}
 
 		if job == nil {
+			// Server already held the connection for ~30s via long-poll.
+			// Re-poll immediately — no client-side sleep needed.
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
 			continue
 		}
 
-		sem <- struct{}{}
+		// Block until a concurrency slot is free, but bail if shutdown fires
+		// while we're waiting so we don't hold an unclaimed job assignment.
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			l.logger.Info("Shutdown while waiting for slot — requeueing fetched job", map[string]interface{}{"job_id": job.JobID})
+			l.gateway.RequeueJob(job.JobID)
+			return
+		}
+
+		l.wg.Add(1)
 		go func(j *JobAssignment) {
-			defer func() { <-sem }()
-			l.processJob(j)
+			defer func() {
+				<-sem
+				l.wg.Done()
+			}()
+			l.processJob(ctx, j)
 		}(job)
 	}
 }
 
-func (l *Loop) processJob(job *JobAssignment) {
-	l.logger.Info("Processing job", map[string]interface{}{
-		"job_id": job.JobID,
-		"model":  job.Model,
+func (l *Loop) processJob(ctx context.Context, job *JobAssignment) {
+	l.logger.Info("Job: starting", map[string]interface{}{
+		"job_id":      job.JobID,
+		"model":       job.Model,
+		"model_match": job.ModelMatch,
+		"prompt_len":  len(job.Prompt),
 	})
 
 	l.recordJobStarted(job.JobID, job.Model)
 
 	if err := l.gateway.StartJob(job.JobID); err != nil {
-		l.logger.Error("Failed to mark job started — aborting job", map[string]interface{}{
-			"job_id": job.JobID,
-			"error":  err.Error(),
-		})
-		l.recordJobFailed(job.JobID, err.Error())
-		return
-	}
-
-	result, err := l.ollama.Generate(job.Model, job.Prompt)
-	if err != nil {
-		l.logger.Error("Ollama generate failed", map[string]interface{}{
+		l.logger.Error("Job: failed to start — aborting", map[string]interface{}{
 			"job_id": job.JobID,
 			"error":  err.Error(),
 		})
@@ -158,19 +174,63 @@ func (l *Loop) processJob(job *JobAssignment) {
 		return
 	}
 
+	l.logger.Info("Job: sending prompt to Ollama", map[string]interface{}{
+		"job_id": job.JobID,
+		"model":  job.Model,
+	})
+
+	result, err := l.ollama.Generate(ctx, job.Model, job.Prompt)
+	if err != nil {
+		if ctx.Err() != nil {
+			l.logger.Info("Job: shutdown during generation — requeueing for another worker", map[string]interface{}{
+				"job_id": job.JobID,
+			})
+			l.recordJobFailed(job.JobID, "worker shutdown")
+			l.gateway.RequeueJob(job.JobID)
+		} else {
+			l.logger.Error("Job: Ollama generate failed", map[string]interface{}{
+				"job_id": job.JobID,
+				"model":  job.Model,
+				"error":  err.Error(),
+			})
+			l.recordJobFailed(job.JobID, err.Error())
+			l.gateway.FailJob(job.JobID, err.Error())
+		}
+		return
+	}
+
+	l.logger.Info("Job: Ollama generation complete — posting result to server", map[string]interface{}{
+		"job_id":        job.JobID,
+		"input_tokens":  result.InputTokens,
+		"output_tokens": result.OutputTokens,
+		"duration_ms":   result.DurationMs,
+		"output_len":    len(result.Output),
+	})
+
 	if err := l.gateway.SubmitResult(job.JobID, result, job.Model); err != nil {
-		l.logger.Error("Failed to submit result", map[string]interface{}{
-			"job_id": job.JobID,
-			"error":  err.Error(),
-		})
-		l.recordJobFailed(job.JobID, err.Error())
+		if ctx.Err() != nil {
+			l.logger.Info("Job: shutdown during result submission — requeueing", map[string]interface{}{
+				"job_id": job.JobID,
+			})
+			l.recordJobFailed(job.JobID, "worker shutdown")
+			l.gateway.RequeueJob(job.JobID)
+		} else {
+			l.logger.Error("Job: failed to post result to server", map[string]interface{}{
+				"job_id": job.JobID,
+				"error":  err.Error(),
+			})
+			l.recordJobFailed(job.JobID, err.Error())
+			l.gateway.FailJob(job.JobID, err.Error())
+		}
 		return
 	}
 
 	l.recordJobCompleted(job.JobID, result)
 
-	l.logger.Info("Job completed", map[string]interface{}{
+	l.logger.Info("Job: completed successfully", map[string]interface{}{
 		"job_id":        job.JobID,
+		"model":         job.Model,
+		"input_tokens":  result.InputTokens,
 		"output_tokens": result.OutputTokens,
 		"duration_ms":   result.DurationMs,
 	})
@@ -257,6 +317,15 @@ func (s *WorkerState) IsOnline() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.online
+}
+
+// Shutdown waits for all in-flight processJob goroutines to finish.
+// Call this after cancelling the loop's context so that each goroutine
+// has already been interrupted and will call RequeueJob before returning.
+func (l *Loop) Shutdown() {
+	l.logger.Info("Waiting for in-flight jobs to requeue...")
+	l.wg.Wait()
+	l.logger.Info("All in-flight jobs handled — safe to exit")
 }
 
 func (l *Loop) Snapshot() StateSnapshot {

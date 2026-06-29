@@ -47,7 +47,7 @@ func main() {
 		"gateway_url": cfg.GatewayURL,
 	})
 
-	ollamaClient := agent.NewOllamaClient(cfg.OllamaURL)
+	ollamaClient := agent.NewOllamaClient(cfg.OllamaURL, logger)
 	gatewayClient := agent.NewGatewayClient(cfg.GatewayURL, logger)
 
 	localModels, err := ollamaClient.ListModels()
@@ -108,7 +108,8 @@ func main() {
 	})
 
 	<-ctx.Done()
-	logger.Info("Shutting down...")
+	logger.Info("Shutting down — waiting for in-flight jobs to requeue...")
+	loop.Shutdown()
 	httpServer.Shutdown(context.Background())
 }
 

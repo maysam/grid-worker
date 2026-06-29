@@ -339,9 +339,46 @@ To run **without** the tray (e.g. headless server), the tray simply won't initia
 
 ### Run tests
 
+The test suite uses only the Go standard library — no external test framework required.
+Tests spin up in-process `httptest.Server` instances to mock both the gateway and Ollama,
+so no running services are needed.
+
 ```bash
+# Run all tests
 go test ./...
+
+# Run with verbose output (shows each test name and pass/fail)
+go test -v ./...
+
+# Run only the agent package tests (gateway client + job loop)
+go test -v ./internal/agent/...
+
+# Run a specific test by name
+go test -v -run TestProcessJob_HappyPath_ResultPostedToServer ./internal/agent/...
+
+# Run all processJob tests
+go test -v -run TestProcessJob ./internal/agent/...
+
+# Run all gateway client tests
+go test -v -run TestSubmitResult ./internal/agent/...
+go test -v -run TestFetchNextJob ./internal/agent/...
+
+# Run with race detector (recommended before submitting a PR)
+go test -race ./...
+
+# Show test coverage
+go test -cover ./...
+
+# Generate an HTML coverage report
+go test -coverprofile=coverage.out ./... && go tool cover -html=coverage.out
 ```
+
+#### What the tests cover
+
+| File | Tests | What is verified |
+|------|-------|-----------------|
+| `internal/agent/gateway_test.go` | 9 | `SubmitResult` sends the correct POST body, URL, and auth header; returns errors on non-2xx; `StartJob` / `FailJob` correctness; `FetchNextJob` 204/200 parsing and capabilities body |
+| `internal/agent/loop_test.go` | 7 | Full `processJob` lifecycle: happy path (result IS posted back), Ollama failure (fail endpoint called, result NOT posted), `SubmitResult` server error (fail endpoint called), `StartJob` failure (Ollama never called, fail endpoint called); local state counter assertions |
 
 ### Run locally against the dev platform
 
