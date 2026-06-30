@@ -48,7 +48,7 @@ This section is the reason this code is open source. Here is exactly what the ag
 | Data | When | Destination |
 |------|------|-------------|
 | Your **API key** | Once, at startup (registration) | `POST /api/v1/worker/register` |
-| Your Ollama **model list** | At registration and every `refresh_interval` seconds | `PATCH /api/v1/worker/models` |
+| Your Ollama **model list** | Once, at registration | `POST /api/v1/worker/register` |
 | Your machine **hostname** and OS/arch | At registration | `POST /api/v1/worker/register` |
 | Agent **version** string | At registration | `POST /api/v1/worker/register` |
 | **Job results** (generated text, token counts, duration) | After completing each job | `POST /api/v1/worker/jobs/{id}/result` |
@@ -94,7 +94,7 @@ grid-worker/
     │   ├── config.go           # Load ~/.grid-worker/config.yaml + CLI flags
     │   ├── gateway.go          # All calls to the Vibe Earning platform API
     │   ├── logger.go           # Structured JSON logging to stderr
-    │   ├── loop.go             # Job polling goroutines, model refresh ticker
+    │   ├── loop.go             # Job polling goroutines
     │   └── ollama.go           # Calls to local Ollama (list models, generate)
     │
     ├── server/
@@ -224,17 +224,24 @@ exclude_models:
 catch_all: false
 
 # Max concurrent jobs (default: 1)
-# Set higher if your GPU can handle parallel inference
+# Each concurrent job loads its model into memory, so raising this can exhaust
+# RAM/VRAM and freeze the machine. Only raise it if you have memory to spare.
 max_concurrent: 1
+
+# Cap the Ollama context window per request (default: 8192; 0 = model default).
+# The KV cache scales with this and is the main driver of memory use — leaving
+# it at a model's large default (e.g. 40960 for qwen3) can push a 14B model past
+# 30GB and swap a 32GB machine to death. Lower it if jobs still exhaust memory.
+ollama_num_ctx: 8192
 
 # If true, you'll receive jobs requesting any model in the same family
 # e.g. having llama3:8b and serves_family: true means you also handle
 # jobs requesting llama3:13b (you'll run them with llama3:8b)
 serves_family: true
-
-# How often to refresh the Ollama model list (seconds, default: 300)
-refresh_interval: 300
 ```
+
+> **Note:** The model list is read once at startup and sent at registration.
+> If you pull or remove Ollama models, restart the worker to pick up the change.
 
 ### CLI flags
 

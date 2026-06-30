@@ -10,20 +10,15 @@ import (
 )
 
 type HTTPServer struct {
-	srv    *http.Server
-	logger *agent.Logger
+	srv *http.Server
 }
 
-func NewHTTPServer(loop *agent.Loop, ollama *agent.OllamaClient, gateway *agent.GatewayClient, logger *agent.Logger, version string) *HTTPServer {
-	handler := New(loop, ollama, gateway, logger, version)
-	return &HTTPServer{
-		srv:    &http.Server{Handler: handler.Routes()},
-		logger: logger,
-	}
+func NewHTTPServer(loop *agent.Loop, ollama *agent.OllamaClient, gateway *agent.GatewayClient, version string) *HTTPServer {
+	handler := New(loop, ollama, gateway, version)
+	return &HTTPServer{srv: &http.Server{Handler: handler.Routes()}}
 }
 
-// Serve binds to the provided listener. Use this instead of Start so the
-// caller controls which port was actually bound.
+// Serve binds to the provided listener so the caller controls the bound port.
 func (h *HTTPServer) Serve(ln net.Listener) error {
 	return h.srv.Serve(ln)
 }

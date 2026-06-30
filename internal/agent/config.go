@@ -9,25 +9,29 @@ import (
 )
 
 type Config struct {
-	APIKey          string   `yaml:"api_key"`
-	OllamaURL       string   `yaml:"ollama_url"`
-	GatewayURL      string   `yaml:"gateway_url"`
-	ExcludeModels   []string `yaml:"exclude_models"`
-	CatchAll        bool     `yaml:"catch_all"`
-	MaxConcurrent   int      `yaml:"max_concurrent"`
-	ServesFamily    bool     `yaml:"serves_family"`
-	RefreshInterval int      `yaml:"refresh_interval"`
-	DashboardPort   int      `yaml:"dashboard_port"`
+	APIKey        string   `yaml:"api_key"`
+	OllamaURL     string   `yaml:"ollama_url"`
+	GatewayURL    string   `yaml:"gateway_url"`
+	ExcludeModels []string `yaml:"exclude_models"`
+	CatchAll      bool     `yaml:"catch_all"`
+	MaxConcurrent int      `yaml:"max_concurrent"`
+	ServesFamily  bool     `yaml:"serves_family"`
+	DashboardPort int      `yaml:"dashboard_port"`
+	// OllamaNumCtx caps the Ollama context window (num_ctx) per request. The KV
+	// cache scales with this, so it is the main lever on memory use: leaving it
+	// at the model default can balloon a 14B model past 30GB and freeze a 32GB
+	// machine. 0 means "use the model default" (no cap).
+	OllamaNumCtx int `yaml:"ollama_num_ctx"`
 }
 
 func LoadConfig() (*Config, error) {
 	cfg := &Config{
-		OllamaURL:       "http://localhost:11434",
-		GatewayURL:      "https://llmarkt.codehospital.com",
-		MaxConcurrent:   4,
-		ServesFamily:    true,
-		RefreshInterval: 300,
-		DashboardPort:   3000,
+		OllamaURL:     "http://localhost:11434",
+		GatewayURL:    "https://llmarkt.codehospital.com",
+		MaxConcurrent: 1,
+		ServesFamily:  true,
+		DashboardPort: 3000,
+		OllamaNumCtx:  8192,
 	}
 
 	cfgPath := configFilePath()

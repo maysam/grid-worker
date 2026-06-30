@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -17,7 +18,6 @@ type GatewayClient struct {
 	workerToken    string
 	httpClient     *http.Client
 	longPollClient *http.Client
-	logger         *Logger
 }
 
 type WorkerModel struct {
@@ -60,20 +60,34 @@ type CapabilitiesPayload struct {
 	CatchAll bool     `json:"catch_all"`
 }
 
-func NewGatewayClient(baseURL string, logger *Logger) *GatewayClient {
+func NewGatewayClient(baseURL string) *GatewayClient {
 	return &GatewayClient{
-		baseURL: baseURL,
-		logger:  logger,
-		httpClient: &http.Client{
-			Timeout: 35 * time.Second,
-		},
-		// The gateway long-polls for ~30s before returning 204. The client
-		// timeout must comfortably exceed that to allow for TLS handshake,
-		// network latency, and any reverse proxy in front of the gateway.
-		longPollClient: &http.Client{
-			Timeout: 60 * time.Second,
-		},
+		baseURL:    baseURL,
+		httpClient: &http.Client{Timeout: 35 * time.Second},
+		// The gateway long-polls for ~30s before returning 204, so this timeout
+		// must comfortably exceed that (TLS handshake, latency, reverse proxy).
+		longPollClient: &http.Client{Timeout: 60 * time.Second},
 	}
+}
+
+// do issues an authenticated request with an optional JSON body and verifies a
+// 2xx response. It centralises the boilerplate shared by every lifecycle call.
+func (c *GatewayClient) do(method, path string, body any) error {
+	var reader io.Reader
+	if body != nil {
+		data, _ := json.Marshal(body)
+		reader = bytes.NewReader(data)
+	}
+	req, _ := http.NewRequest(method, c.baseURL+path, reader)
+	req.Header.Set("Authorization", "Bearer "+c.workerToken)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	return checkStatus(resp, method+" "+path)
 }
 
 func (c *GatewayClient) Register(apiKey string, req RegisterRequest) (*RegisterResponse, error) {
@@ -97,52 +111,25 @@ func (c *GatewayClient) Register(apiKey string, req RegisterRequest) (*RegisterR
 	if err := json.NewDecoder(resp.Body).Decode(&regResp); err != nil {
 		return nil, fmt.Errorf("decode register response: %w", err)
 	}
-
 	c.workerToken = regResp.WorkerToken
 	return &regResp, nil
 }
 
-func (c *GatewayClient) UpdateModels(models []WorkerModel) error {
-	payload := map[string]interface{}{"models": models}
-	data, _ := json.Marshal(payload)
-
-	httpReq, _ := http.NewRequest("PATCH", c.baseURL+"/api/v1/worker/models", bytes.NewReader(data))
-	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("update models: %w", err)
-	}
-	return checkStatus(resp, "update models")
-}
-
 func (c *GatewayClient) FetchNextJob(ctx context.Context, caps CapabilitiesPayload) (*JobAssignment, error) {
 	data, _ := json.Marshal(caps)
-
-	c.logger.Info("Gateway: polling for next job", map[string]interface{}{
-		"models":    caps.Models,
-		"families":  caps.Families,
-		"catch_all": caps.CatchAll,
-	})
-
-	url := c.baseURL + "/api/v1/worker/jobs/next"
-	httpReq, _ := http.NewRequestWithContext(ctx, "GET", url, bytes.NewReader(data))
+	httpReq, _ := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/api/v1/worker/jobs/next", bytes.NewReader(data))
 	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.longPollClient.Do(httpReq)
 	if err != nil {
-		// Context cancelled = worker shutting down; exit cleanly without logging an error.
+		// Shutdown: exit cleanly. Timeout: the long-poll window elapsed with no
+		// job assigned — treat like a 204 so the loop re-polls quietly.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		// A timeout simply means the long-poll window elapsed with no job
-		// assigned. Treat it like a 204 (no job) so the loop re-polls
-		// quietly instead of logging an error and backing off.
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
-			c.logger.Info("Gateway: long-poll timeout — no job (retrying)", nil)
 			return nil, nil
 		}
 		return nil, fmt.Errorf("fetch next job: %w", err)
@@ -150,10 +137,8 @@ func (c *GatewayClient) FetchNextJob(ctx context.Context, caps CapabilitiesPaylo
 	defer resp.Body.Close()
 
 	if resp.StatusCode == 204 {
-		c.logger.Info("Gateway: no job available (204)", nil)
 		return nil, nil
 	}
-
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("fetch job failed %d: %s", resp.StatusCode, body)
@@ -163,118 +148,33 @@ func (c *GatewayClient) FetchNextJob(ctx context.Context, caps CapabilitiesPaylo
 	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
 		return nil, fmt.Errorf("decode job: %w", err)
 	}
-
-	c.logger.Info("Gateway: job assigned", map[string]interface{}{
-		"job_id":      job.JobID,
-		"model":       job.Model,
-		"model_match": job.ModelMatch,
-	})
-
+	slog.Info("job assigned", "job_id", job.JobID, "model", job.Model, "match", job.ModelMatch)
 	return &job, nil
 }
 
 func (c *GatewayClient) StartJob(jobID int) error {
-	c.logger.Info("Gateway: marking job as started", map[string]interface{}{"job_id": jobID})
-
-	url := fmt.Sprintf("%s/api/v1/worker/jobs/%d/start", c.baseURL, jobID)
-	httpReq, _ := http.NewRequest("PATCH", url, nil)
-	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		c.logger.Error("Gateway: StartJob request failed", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	if err := checkStatus(resp, "start job"); err != nil {
-		c.logger.Error("Gateway: StartJob rejected by server", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	c.logger.Info("Gateway: job marked running on server", map[string]interface{}{"job_id": jobID})
-	return nil
+	return c.do("PATCH", fmt.Sprintf("/api/v1/worker/jobs/%d/start", jobID), nil)
 }
 
 func (c *GatewayClient) SubmitResult(jobID int, result *GenerateResult, modelUsed string) error {
-	c.logger.Info("Gateway: submitting result", map[string]interface{}{
-		"job_id":       jobID,
-		"model_used":   modelUsed,
-		"output_len":   len(result.Output),
-		"input_tokens": result.InputTokens,
-		"output_tokens": result.OutputTokens,
-		"duration_ms":  result.DurationMs,
-	})
-
-	payload := ResultPayload{
+	return c.do("POST", fmt.Sprintf("/api/v1/worker/jobs/%d/result", jobID), ResultPayload{
 		Output:       result.Output,
 		InputTokens:  result.InputTokens,
 		OutputTokens: result.OutputTokens,
 		DurationMs:   result.DurationMs,
 		ModelUsed:    modelUsed,
-	}
-	data, _ := json.Marshal(payload)
-
-	url := fmt.Sprintf("%s/api/v1/worker/jobs/%d/result", c.baseURL, jobID)
-	httpReq, _ := http.NewRequest("POST", url, bytes.NewReader(data))
-	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		c.logger.Error("Gateway: SubmitResult request failed", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	if err := checkStatus(resp, "submit result"); err != nil {
-		c.logger.Error("Gateway: SubmitResult rejected by server", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	c.logger.Info("Gateway: result accepted by server", map[string]interface{}{"job_id": jobID})
-	return nil
+	})
 }
 
 func (c *GatewayClient) FailJob(jobID int, errMsg string) error {
-	c.logger.Info("Gateway: reporting job failure", map[string]interface{}{"job_id": jobID, "reason": errMsg})
-
-	payload := map[string]string{"error": errMsg}
-	data, _ := json.Marshal(payload)
-
-	url := fmt.Sprintf("%s/api/v1/worker/jobs/%d/fail", c.baseURL, jobID)
-	httpReq, _ := http.NewRequest("POST", url, bytes.NewReader(data))
-	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		c.logger.Error("Gateway: FailJob request failed", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	if err := checkStatus(resp, "fail job"); err != nil {
-		c.logger.Error("Gateway: FailJob rejected by server", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	c.logger.Info("Gateway: failure recorded on server", map[string]interface{}{"job_id": jobID})
-	return nil
+	return c.do("POST", fmt.Sprintf("/api/v1/worker/jobs/%d/fail", jobID), map[string]string{"error": errMsg})
 }
 
 func (c *GatewayClient) RequeueJob(jobID int) error {
-	c.logger.Info("Gateway: requeueing job for pickup by another worker", map[string]interface{}{"job_id": jobID})
-
-	url := fmt.Sprintf("%s/api/v1/worker/jobs/%d/requeue", c.baseURL, jobID)
-	httpReq, _ := http.NewRequest("POST", url, nil)
-	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		c.logger.Error("Gateway: RequeueJob request failed", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	if err := checkStatus(resp, "requeue job"); err != nil {
-		c.logger.Error("Gateway: RequeueJob rejected by server", map[string]interface{}{"job_id": jobID, "error": err.Error()})
-		return err
-	}
-	c.logger.Info("Gateway: job requeued — available for another worker", map[string]interface{}{"job_id": jobID})
-	return nil
+	return c.do("POST", fmt.Sprintf("/api/v1/worker/jobs/%d/requeue", jobID), nil)
 }
 
-func (c *GatewayClient) GetCredits() (map[string]interface{}, error) {
+func (c *GatewayClient) GetCredits() (map[string]any, error) {
 	httpReq, _ := http.NewRequest("GET", c.baseURL+"/api/v1/worker/credits", nil)
 	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
 
@@ -284,22 +184,15 @@ func (c *GatewayClient) GetCredits() (map[string]interface{}, error) {
 	}
 	defer resp.Body.Close()
 
-	var result map[string]interface{}
+	var result map[string]any
 	json.NewDecoder(resp.Body).Decode(&result)
 	return result, nil
 }
 
-func (c *GatewayClient) SetToken(token string) {
-	c.workerToken = token
-}
+func (c *GatewayClient) SetToken(token string) { c.workerToken = token }
 
-func (c *GatewayClient) Token() string {
-	return c.workerToken
-}
-
-// checkStatus reads the response body, closes it, and returns an error if the
-// status code is not in the 2xx range. This prevents callers from silently
-// ignoring 4xx/5xx responses.
+// checkStatus reads and closes the body, returning an error for any non-2xx
+// status so callers never silently ignore a 4xx/5xx response.
 func checkStatus(resp *http.Response, op string) error {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {

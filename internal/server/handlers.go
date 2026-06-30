@@ -29,12 +29,11 @@ type Server struct {
 	loop    *agent.Loop
 	ollama  *agent.OllamaClient
 	gateway *agent.GatewayClient
-	logger  *agent.Logger
 	version string
 }
 
-func New(loop *agent.Loop, ollama *agent.OllamaClient, gateway *agent.GatewayClient, logger *agent.Logger, version string) *Server {
-	return &Server{loop: loop, ollama: ollama, gateway: gateway, logger: logger, version: version}
+func New(loop *agent.Loop, ollama *agent.OllamaClient, gateway *agent.GatewayClient, version string) *Server {
+	return &Server{loop: loop, ollama: ollama, gateway: gateway, version: version}
 }
 
 func (s *Server) Routes() http.Handler {

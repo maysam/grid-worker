@@ -1,5 +1,53 @@
 # Changelog
 
+## [Unreleased] - 2026-06-30 (Simplify loop + cap Ollama memory)
+
+### Fixed
+- **Machine freeze / restart while a job runs.** The cause was memory, not concurrency (default `max_concurrent` is already 1): a single large model at its default context window (e.g. `qwen3:14b` at `num_ctx` 40960 ≈ 36GB) exceeds a 32GB machine, swaps hard, and locks up the OS. Added a new `ollama_num_ctx` config option (default **8192**, `0` = model default) wired into the Ollama `Generate` request's `Options{"num_ctx": ...}`. The KV cache scales with this value, so capping it keeps a 14B model around ~10GB and prevents the swap-to-death.
+
+### Changed
+- **Simplified the job loop's concurrency.** Replaced the previous design (N poller goroutines + a separate semaphore channel + a goroutine spawned per job) with a straightforward pool of `MaxConcurrent` workers that each fetch and process one job at a time. This removes the redundant double-bounding and the unbounded per-job goroutine spawning, and makes "one model at a time" obvious. Behavior is equivalent: concurrency is still capped at `MaxConcurrent`, in-flight jobs are still requeued on shutdown (the worker's `Generate` is cancelled via context, the job is requeued, then the worker exits; `Shutdown` waits on the same `WaitGroup`). Extracted `capabilities()` and a context-aware `sleep()` helper; dropped the manual `select { case <-ctx.Done() }` boilerplate.
+
+## [Unreleased] - 2026-06-30 (Heavy simplification)
+
+### Changed
+- **Logging migrated to stdlib `log/slog`.** Deleted the custom `agent.Logger` (`logger.go`) and the `mergeFields`/`map[string]interface{}` call convention. `main.go` now installs a single JSON `slog` handler on stderr (`slog.SetDefault`), and all packages call `slog.Info/Error` directly. The `*Logger` field and constructor parameter were removed from `GatewayClient`, `OllamaClient`, `Loop`, `Server`, and `HTTPServer` — constructors are now `NewGatewayClient(baseURL)`, `NewOllamaClient()`, `NewLoop(cfg, ollama, gateway)`, `New(...)`/`NewHTTPServer(..., version)`. Log volume was cut substantially: per-step gateway chatter (request/accepted/rejected lines) is gone — failures now surface once, where the caller handles them.
+- **gateway.go: collapsed the four near-identical lifecycle calls** (`StartJob`, `SubmitResult`, `FailJob`, `RequeueJob`) into a single `do(method, path, body)` helper that handles JSON marshalling, auth header, and `checkStatus`. Each method is now one line. Removed the unused `Token()` getter.
+- **loop.go: deduped job bookkeeping.** `recordJobCompleted`/`recordJobFailed` now share `WorkerState.findProcessing` + `decrActive` (single-lock, no negative clamp duplication), `updateModels` builds models+families in one pass, and the shutdown-vs-error branching in `processJob` was extracted into `handleJobError`.
+- **server: dropped the stored-but-unused `logger` field** from `Server` and `HTTPServer`.
+
+### Removed
+- **Deleted the dead `internal/tray` package.** It was never imported by `main.go` (the systray menu was not wired in) and its `openBrowser` was a no-op. Removing it dropped the `github.com/getlantern/systray` dependency and its seven `getlantern/*` transitive deps via `go mod tidy`.
+
+### Notes
+- Sentry crash reporting (`getsentry/sentry-go`) was intentionally kept; the init block was just tidied. Say the word if you'd rather drop it too.
+- Non-test source shrank from ~1220 to ~960 lines. Behavior preserved except for the reduced log verbosity and the (already-inert) tray removal. All existing tests pass.
+
+## [Unreleased] - 2026-06-30 (Remove periodic model refresh)
+
+### Removed
+- Removed the background `modelRefreshLoop` goroutine and the periodic `PATCH /api/v1/worker/models` push. The worker now reads its Ollama model list once at startup (registration + local `updateModels`) and serves only those models for its lifetime; pull/remove of Ollama models requires a worker restart to take effect. Deleted the now-dead `Loop.buildWorkerModels`, `GatewayClient.UpdateModels`, and the `refresh_interval` config field (default 300). Registration still reports the model list via `POST /api/v1/worker/register` (unchanged). Docs updated in `README.md`.
+
+## [Unreleased] - 2026-06-30 (Ollama request cleanup)
+
+### Changed
+- Dropped the explicit `Stream: &stream` field (and its `stream := true` local) from `OllamaClient.Generate`'s `api.GenerateRequest`. `client.Generate` streams by default — the per-chunk callback fires identically whether `Stream` is `nil` or `true` — so the field was redundant. Matches the `maysam.go` reference program.
+
+## [Unreleased] - 2026-06-29 (Ollama streaming deadlock fix)
+
+### Fixed
+- `OllamaClient.Generate` logged the entire accumulated `output` on every streamed chunk (`c.logger.Info(output)` inside the per-chunk callback). Because the logger writes to `os.Stderr`, this produced O(n²) output volume per generation, and when the worker's stderr is an un-drained pipe (systemd/Docker/launchd/parent process) the write blocked once the ~64KB pipe buffer filled — deadlocking the streaming callback so `Generate` never returned ("never gets the response"). The standalone `maysam.go` reference program never hit this because it prints small per-chunk text to stdout. Removed the per-chunk logging; chunks are now only accumulated, and the existing "generate finished" summary log remains. Also collapsed the empty `if err == nil {}` branch into a plain `if err != nil`.
+
+## [Unreleased] - 2026-06-29 (Ollama streaming via official client)
+
+### Changed
+- `OllamaClient.Generate` now uses the official `github.com/ollama/ollama/api` client with streaming enabled (`Stream: true`) instead of hand-rolling an `http.Client` POST with `stream: false` + a single blocking `io.ReadAll` of the full body. With the buffered (non-streaming) request the worker would sit on the open connection waiting for the entire generation to be serialized in one shot, and on slower models the result was effectively never received / the call never closed. The official client invokes a per-chunk callback: we accumulate each `Response` chunk and capture the final chunk's `PromptEvalCount` / `EvalCount` token counts; the client closes the call automatically once `Done` is delivered. Context cancellation is distinguished from genuine Ollama errors (via `ctx.Err()`).
+- `ListModels` and `IsHealthy` also moved off raw HTTP to the official client (`apiClient.List` / `apiClient.Heartbeat`). The manual `shortHttpClient` was removed entirely; these short metadata calls now bound themselves with a 10s `context.WithTimeout` instead of a client-level timeout.
+- `OllamaClient` is now built via `api.ClientFromEnvironment()` (no more stored `baseURL` field or manual `url.Parse` / `api.NewClient`). The client targets `OLLAMA_HOST`; `main.go` exports the configured `ollama_url` / `-ollama` flag into `OLLAMA_HOST` before constructing it, so existing configuration still drives the connection. `NewOllamaClient` now takes only a `*Logger`.
+
+### Dependencies
+- Added `github.com/ollama/ollama` (`api` subpackage). This bumps the module's Go directive to 1.26.
+
 ## [Unreleased] - 2026-06-29 (Ollama timeout fix)
 
 ### Fixed

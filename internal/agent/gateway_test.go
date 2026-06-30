@@ -1,20 +1,21 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestGateway(t *testing.T, handler http.Handler) (*GatewayClient, *httptest.Server) {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	logger := NewLogger()
-	gw := NewGatewayClient(srv.URL, logger)
+	gw := NewGatewayClient(srv.URL)
 	gw.SetToken("test-worker-token")
 	return gw, srv
 }
@@ -99,8 +100,7 @@ func TestSubmitResult_ServerError(t *testing.T) {
 }
 
 func TestSubmitResult_NetworkError(t *testing.T) {
-	logger := NewLogger()
-	gw := NewGatewayClient("http://127.0.0.1:1", logger)
+	gw := NewGatewayClient("http://127.0.0.1:1")
 	gw.SetToken("tok")
 	result := &GenerateResult{Output: "x", InputTokens: 1, OutputTokens: 1, DurationMs: 10}
 
@@ -181,7 +181,7 @@ func TestFetchNextJob_Returns204_NoJob(t *testing.T) {
 	})
 
 	gw, _ := newTestGateway(t, handler)
-	job, err := gw.FetchNextJob(CapabilitiesPayload{Models: []string{"llama3:8b"}})
+	job, err := gw.FetchNextJob(context.Background(), CapabilitiesPayload{Models: []string{"llama3:8b"}})
 	if err != nil {
 		t.Fatalf("expected no error on 204, got: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestFetchNextJob_Returns200_ParsesAssignment(t *testing.T) {
 	})
 
 	gw, _ := newTestGateway(t, handler)
-	job, err := gw.FetchNextJob(CapabilitiesPayload{Models: []string{"llama3:8b"}})
+	job, err := gw.FetchNextJob(context.Background(), CapabilitiesPayload{Models: []string{"llama3:8b"}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestFetchNextJob_SendsCapabilitiesInBody(t *testing.T) {
 		Families: []string{"llama3", "mistral"},
 		CatchAll: false,
 	}
-	gw.FetchNextJob(caps)
+	gw.FetchNextJob(context.Background(), caps)
 
 	var sentCaps map[string]interface{}
 	if err := json.Unmarshal(receivedBody, &sentCaps); err != nil {
@@ -239,5 +239,69 @@ func TestFetchNextJob_SendsCapabilitiesInBody(t *testing.T) {
 	models, ok := sentCaps["models"].([]interface{})
 	if !ok || len(models) != 2 {
 		t.Errorf("expected 2 models in capabilities, got: %v", sentCaps["models"])
+	}
+}
+
+func TestFetchNextJob_ContextCancelled_ReturnsImmediately(t *testing.T) {
+	// Server that hangs for 5s (simulates long-poll in progress)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	gw, _ := newTestGateway(t, handler)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already cancelled
+
+	start := time.Now()
+	_, err := gw.FetchNextJob(ctx, CapabilitiesPayload{})
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("expected context error, got nil")
+	}
+	if elapsed > time.Second {
+		t.Errorf("expected near-immediate return on cancelled context, took %v", elapsed)
+	}
+}
+
+// ─── RequeueJob ───────────────────────────────────────────────────────────────
+
+func TestRequeueJob_Success(t *testing.T) {
+	var receivedMethod, receivedPath string
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedMethod = r.Method
+		receivedPath = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"status":"pending"}`))
+	})
+
+	gw, _ := newTestGateway(t, handler)
+	if err := gw.RequeueJob(77); err != nil {
+		t.Fatalf("RequeueJob returned unexpected error: %v", err)
+	}
+	if receivedMethod != "POST" {
+		t.Errorf("expected POST, got %s", receivedMethod)
+	}
+	if receivedPath != "/api/v1/worker/jobs/77/requeue" {
+		t.Errorf("unexpected path: %s", receivedPath)
+	}
+}
+
+func TestRequeueJob_ServerError(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.Write([]byte(`{"error":"Invalid state"}`))
+	})
+
+	gw, _ := newTestGateway(t, handler)
+	err := gw.RequeueJob(77)
+	if err == nil {
+		t.Fatal("expected error on 422 response, got nil")
 	}
 }
