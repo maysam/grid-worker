@@ -14,8 +14,11 @@ import (
 )
 
 type GatewayClient struct {
-	baseURL        string
-	workerToken    string
+	baseURL string
+	// apiKey authenticates every worker call. It is the same key used to
+	// register: worker endpoints now accept a worker-bound API key directly
+	// (there is no separate JWT).
+	apiKey         string
 	httpClient     *http.Client
 	longPollClient *http.Client
 }
@@ -34,6 +37,8 @@ type RegisterRequest struct {
 }
 
 type RegisterResponse struct {
+	// WorkerToken echoes the worker-bound API key; we already hold it (it is the
+	// key we registered with), so it is informational only.
 	WorkerToken string `json:"worker_token"`
 	WorkerID    int    `json:"worker_id"`
 }
@@ -79,7 +84,7 @@ func (c *GatewayClient) do(method, path string, body any) error {
 		reader = bytes.NewReader(data)
 	}
 	req, _ := http.NewRequest(method, c.baseURL+path, reader)
-	req.Header.Set("Authorization", "Bearer "+c.workerToken)
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -91,6 +96,9 @@ func (c *GatewayClient) do(method, path string, body any) error {
 }
 
 func (c *GatewayClient) Register(apiKey string, req RegisterRequest) (*RegisterResponse, error) {
+	// The registration key becomes the credential for every subsequent worker
+	// call (the gateway binds it to this worker).
+	c.apiKey = apiKey
 	data, _ := json.Marshal(req)
 	httpReq, _ := http.NewRequest("POST", c.baseURL+"/api/v1/worker/register", bytes.NewReader(data))
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
@@ -111,14 +119,13 @@ func (c *GatewayClient) Register(apiKey string, req RegisterRequest) (*RegisterR
 	if err := json.NewDecoder(resp.Body).Decode(&regResp); err != nil {
 		return nil, fmt.Errorf("decode register response: %w", err)
 	}
-	c.workerToken = regResp.WorkerToken
 	return &regResp, nil
 }
 
 func (c *GatewayClient) FetchNextJob(ctx context.Context, caps CapabilitiesPayload) (*JobAssignment, error) {
 	data, _ := json.Marshal(caps)
 	httpReq, _ := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/api/v1/worker/jobs/next", bytes.NewReader(data))
-	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.longPollClient.Do(httpReq)
@@ -176,7 +183,7 @@ func (c *GatewayClient) RequeueJob(jobID int) error {
 
 func (c *GatewayClient) GetCredits() (map[string]any, error) {
 	httpReq, _ := http.NewRequest("GET", c.baseURL+"/api/v1/worker/credits", nil)
-	httpReq.Header.Set("Authorization", "Bearer "+c.workerToken)
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -189,7 +196,8 @@ func (c *GatewayClient) GetCredits() (map[string]any, error) {
 	return result, nil
 }
 
-func (c *GatewayClient) SetToken(token string) { c.workerToken = token }
+// SetAPIKey overrides the credential used for worker calls (used in tests).
+func (c *GatewayClient) SetAPIKey(key string) { c.apiKey = key }
 
 // checkStatus reads and closes the body, returning an error for any non-2xx
 // status so callers never silently ignore a 4xx/5xx response.

@@ -28,7 +28,7 @@ func LoadConfig() (*Config, error) {
 	cfg := &Config{
 		OllamaURL:     "http://localhost:11434",
 		GatewayURL:    "https://llmarkt.codehospital.com",
-		MaxConcurrent: 1,
+		MaxConcurrent: 4,
 		ServesFamily:  true,
 		DashboardPort: 3000,
 		OllamaNumCtx:  8192,

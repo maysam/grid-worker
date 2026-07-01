@@ -16,7 +16,7 @@ func newTestGateway(t *testing.T, handler http.Handler) (*GatewayClient, *httpte
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	gw := NewGatewayClient(srv.URL)
-	gw.SetToken("test-worker-token")
+	gw.SetAPIKey("test-worker-token")
 	return gw, srv
 }
 
@@ -101,7 +101,7 @@ func TestSubmitResult_ServerError(t *testing.T) {
 
 func TestSubmitResult_NetworkError(t *testing.T) {
 	gw := NewGatewayClient("http://127.0.0.1:1")
-	gw.SetToken("tok")
+	gw.SetAPIKey("tok")
 	result := &GenerateResult{Output: "x", InputTokens: 1, OutputTokens: 1, DurationMs: 10}
 
 	err := gw.SubmitResult(1, result, "llama3:8b")

@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased] - 2026-07-01 (Authenticate with the API key, not a JWT)
+
+### Changed
+- **The worker now uses its API key as the credential for every gateway call**, matching the gateway's move to unified API-key auth (the short-lived worker JWT was removed server-side). `GatewayClient` renamed its `workerToken` field to `apiKey`: `Register` sets `apiKey` from the key it registers with (the gateway binds that key to the worker) and no longer stores the response's `worker_token` (now just an echo of the same key, kept only for information). `FetchNextJob`, the `do` lifecycle helper, and `GetCredits` all send `Authorization: Bearer <apiKey>`. `SetToken` → `SetAPIKey` (tests updated). No behavior change to job processing; this only swaps the credential. Requires the gateway with worker-bound API keys deployed — a worker's key is bound to it on its next `register`.
+
 ## [Unreleased] - 2026-06-30 (Simplify loop + cap Ollama memory)
 
 ### Fixed

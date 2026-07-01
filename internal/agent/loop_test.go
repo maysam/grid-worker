@@ -85,7 +85,7 @@ func buildLoop(t *testing.T, gatewayURL, ollamaURL string) *Loop {
 	t.Setenv("OLLAMA_HOST", ollamaURL)
 	ollama := NewOllamaClient(0)
 	gw := NewGatewayClient(gatewayURL)
-	gw.SetToken("test-token")
+	gw.SetAPIKey("test-token")
 	return NewLoop(cfg, ollama, gw)
 }
 
