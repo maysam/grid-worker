@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // gatewayEndpoints records which job lifecycle endpoints were hit during a test.
@@ -168,29 +169,67 @@ func TestProcessJob_OllamaFails_FailJobCalledNotResult(t *testing.T) {
 
 // ─── SubmitResult server error ────────────────────────────────────────────────
 
-func TestProcessJob_SubmitResultFails_FailJobCalled(t *testing.T) {
-	eps := &gatewayEndpoints{}
-	// result endpoint returns 422 to simulate invalid state / transient error
-	gatewaySrv := httptest.NewServer(eps.handler(http.StatusOK, http.StatusUnprocessableEntity))
+// TestProcessJob_SubmitResultFails_RetriesUntilSuccess verifies that a
+// transient failure posting the result back does NOT fail the job: the
+// generation work already succeeded, so the worker must keep retrying (rather
+// than discarding the result via FailJob) until the gateway accepts it.
+func TestProcessJob_SubmitResultFails_RetriesUntilSuccess(t *testing.T) {
+	var mu sync.Mutex
+	resultAttempts := 0
+	failCalled := false
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"status":"running"}`))
+		case strings.HasSuffix(r.URL.Path, "/result"):
+			mu.Lock()
+			resultAttempts++
+			attempt := resultAttempts
+			mu.Unlock()
+			// Fail the first two attempts to simulate a transient outage, then accept.
+			if attempt < 3 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"status":"accepted"}`))
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			failCalled = true
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+
+	gatewaySrv := httptest.NewServer(handler)
 	t.Cleanup(gatewaySrv.Close)
 
 	ollamaSrv := httptest.NewServer(ollamaGenerateHandler(true))
 	t.Cleanup(ollamaSrv.Close)
 
 	loop := buildLoop(t, gatewaySrv.URL, ollamaSrv.URL)
+	loop.SetResultRetryInterval(time.Millisecond) // don't wait out the real 1m interval in tests
 	loop.processJob(context.Background(), testJob(20))
 
-	eps.mu.Lock()
-	defer eps.mu.Unlock()
+	mu.Lock()
+	attempts := resultAttempts
+	mu.Unlock()
 
-	if !eps.startCalled {
-		t.Error("StartJob should have been called")
+	if attempts != 3 {
+		t.Errorf("expected 3 result submission attempts (2 failures + 1 success), got %d", attempts)
 	}
-	if !eps.resultCalled {
-		t.Error("SubmitResult should have been attempted even though it fails")
+	if failCalled {
+		t.Error("FailJob must NOT be called — a retried submission that eventually succeeds is not a job failure")
 	}
-	if !eps.failCalled {
-		t.Error("FailJob must be called when SubmitResult fails")
+
+	snap := loop.Snapshot()
+	if snap.JobsDone != 1 {
+		t.Errorf("expected JobsDone=1 once the retried submission succeeds, got %d", snap.JobsDone)
+	}
+	if snap.JobsFailed != 0 {
+		t.Errorf("expected JobsFailed=0, got %d", snap.JobsFailed)
 	}
 }
 

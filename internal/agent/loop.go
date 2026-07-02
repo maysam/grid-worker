@@ -10,6 +10,12 @@ import (
 
 const maxRecentJobs = 50
 
+// defaultResultRetryInterval is the wait between attempts to post a completed
+// job's result back to the gateway. Generation is the expensive, unrepeatable
+// part of a job — once it succeeds we must not give up on delivering the
+// result just because the gateway is briefly unreachable.
+const defaultResultRetryInterval = time.Minute
+
 type JobStatus string
 
 const (
@@ -55,20 +61,28 @@ type WorkerState struct {
 }
 
 type Loop struct {
-	config  *Config
-	ollama  *OllamaClient
-	gateway *GatewayClient
-	state   *WorkerState
-	wg      sync.WaitGroup
+	config              *Config
+	ollama              *OllamaClient
+	gateway             *GatewayClient
+	state               *WorkerState
+	wg                  sync.WaitGroup
+	resultRetryInterval time.Duration
 }
 
 func NewLoop(cfg *Config, ollama *OllamaClient, gateway *GatewayClient) *Loop {
 	return &Loop{
-		config:  cfg,
-		ollama:  ollama,
-		gateway: gateway,
-		state:   &WorkerState{online: true, startedAt: time.Now()},
+		config:              cfg,
+		ollama:              ollama,
+		gateway:             gateway,
+		state:               &WorkerState{online: true, startedAt: time.Now()},
+		resultRetryInterval: defaultResultRetryInterval,
 	}
+}
+
+// SetResultRetryInterval overrides the delay between result-submission
+// retries (used in tests to avoid waiting out the production interval).
+func (l *Loop) SetResultRetryInterval(d time.Duration) {
+	l.resultRetryInterval = d
 }
 
 func (l *Loop) Start(ctx context.Context) {
@@ -149,19 +163,37 @@ func (l *Loop) processJob(ctx context.Context, job *JobAssignment) {
 		return
 	}
 
-	if err := l.gateway.SubmitResult(job.JobID, result, job.Model); err != nil {
-		l.handleJobError(ctx, job.JobID, "result submission", err)
-		return
+	l.submitResult(job.JobID, result, job.Model)
+}
+
+// submitResult posts a completed job's result to the gateway. Generation
+// already succeeded — the expensive, unrepeatable work is done — so a failure
+// here (e.g. the gateway being briefly unreachable) must never fail the job.
+// Instead it retries indefinitely, once per resultRetryInterval, until the
+// result lands. It deliberately ignores shutdown: dropping a completed result
+// would waste the generation that already ran, so this keeps trying even
+// while Loop.Shutdown is waiting on it.
+func (l *Loop) submitResult(jobID int, result *GenerateResult, model string) {
+	for attempt := 1; ; attempt++ {
+		err := l.gateway.SubmitResult(jobID, result, model)
+		if err == nil {
+			break
+		}
+		slog.Error("job: result submission failed — retrying",
+			"job_id", jobID, "attempt", attempt, "retry_interval", l.resultRetryInterval, "error", err)
+		time.Sleep(l.resultRetryInterval)
 	}
 
-	l.recordJobCompleted(job.JobID, result)
-	slog.Info("job: completed", "job_id", job.JobID, "model", job.Model,
+	l.recordJobCompleted(jobID, result)
+	slog.Info("job: completed", "job_id", jobID, "model", model,
 		"input_tokens", result.InputTokens, "output_tokens", result.OutputTokens,
 		"duration_ms", result.DurationMs)
 }
 
 // handleJobError requeues the job if the failure was caused by shutdown (so
 // another worker can pick it up), otherwise marks it failed on the server.
+// Only used for generation failures — a result-submission failure is handled
+// by submitResult's retry loop instead, since that work already succeeded.
 func (l *Loop) handleJobError(ctx context.Context, jobID int, phase string, err error) {
 	if ctx.Err() != nil {
 		slog.Info("job: shutdown during "+phase+" — requeueing", "job_id", jobID)

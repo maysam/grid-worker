@@ -385,7 +385,7 @@ go test -coverprofile=coverage.out ./... && go tool cover -html=coverage.out
 | File | Tests | What is verified |
 |------|-------|-----------------|
 | `internal/agent/gateway_test.go` | 9 | `SubmitResult` sends the correct POST body, URL, and auth header; returns errors on non-2xx; `StartJob` / `FailJob` correctness; `FetchNextJob` 204/200 parsing and capabilities body |
-| `internal/agent/loop_test.go` | 7 | Full `processJob` lifecycle: happy path (result IS posted back), Ollama failure (fail endpoint called, result NOT posted), `SubmitResult` server error (fail endpoint called), `StartJob` failure (Ollama never called, fail endpoint called); local state counter assertions |
+| `internal/agent/loop_test.go` | 7 | Full `processJob` lifecycle: happy path (result IS posted back), Ollama failure (fail endpoint called, result NOT posted), `SubmitResult` transient failure (retries until it succeeds, fail endpoint NOT called), `StartJob` failure (Ollama never called, fail endpoint called); local state counter assertions |
 
 ### Run locally against the dev platform
 

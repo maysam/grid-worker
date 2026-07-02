@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased] - 2026-07-02 (Retry result submission instead of failing the job)
+
+### Fixed
+- **A job whose generation succeeded but whose result failed to post back was being marked failed.** `processJob` previously treated a `SubmitResult` error the same as a generation error: it called `FailJob`, discarding a result that Ollama had already produced (wasted compute, and a job that should have succeeded shows up as failed). Extracted the post-generation step into `Loop.submitResult`, which now retries `SubmitResult` once per `resultRetryInterval` (default 1 minute, overridable via `SetResultRetryInterval` in tests) until the gateway accepts it, instead of giving up. This intentionally ignores shutdown — losing a completed result would waste the generation that already ran, so `Loop.Shutdown`'s `wg.Wait()` will block until the result is delivered. `handleJobError` is now only used for generation failures (which still requeue-on-shutdown / fail-otherwise, since that work is repeatable). Replaced `TestProcessJob_SubmitResultFails_FailJobCalled` with `TestProcessJob_SubmitResultFails_RetriesUntilSuccess`, which simulates two transient failures before a successful submission and asserts `FailJob` is never called.
+
 ## [Unreleased] - 2026-07-01 (Authenticate with the API key, not a JWT)
 
 ### Changed
